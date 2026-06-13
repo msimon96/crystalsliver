@@ -10,23 +10,21 @@ BUILD_DIR := build
 help:
 	@echo "Targets:"
 	@echo "  objects   Build all .o/.bin objects under loader/ and postex-loader/"
-	@echo "  package   Package crystal-loader.x64.dll + extension.json as a tarball"
-	@echo "            (requires crystal-loader.x64.dll to be present, see step 6)"
 	@echo "  clean     Remove build artefacts"
 	@echo ""
 	@echo "Scripts:"
-	@echo "  ./generate.sh <input.dll> [args-file] [output.bin]"
-	@echo "  ./generate-implant.sh <profile-name> [output.bin]"
-	@echo "  ./pack-extension.sh [output.tar.gz]"
+	@echo "  ./generate.sh <input.dll> [--gmh 0xhex] [--gpa 0xhex] [output.bin]"
+	@echo "  ./generate-implant.sh --dll <beacon.dll> [output.bin]"
+	@echo ""
+	@echo "Aggressor Script (primary CS workflow):"
+	@echo "  Load cobalt-glue/crystalkit.cna in CS Script Manager."
+	@echo "  BEACON_RDLL_GENERATE and POSTEX_RDLL_GENERATE fire automatically."
 	@echo ""
 	@echo "Required env: CRYSTAL_PALACE_HOME (dir with crystalpalace.jar)"
 
 objects:
 	$(MAKE) -C $(LOADER_DIR) all
 	$(MAKE) -C $(POSTEX_DIR) all
-
-package:
-	@./pack-extension.sh $(BUILD_DIR)/crystal-loader-0.1.0.tar.gz
 
 clean:
 	$(MAKE) -C $(LOADER_DIR) clean

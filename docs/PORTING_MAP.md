@@ -1,11 +1,14 @@
-# Porting Map — Crystal-Kit → crystal-kit-sliver
+# Porting Map — Crystal-Kit ↔ crystal-kit-cobalt
 
-File-by-file mapping of upstream sources to this repository, with the literal Xenon-style patch applied to `postex-loader/`. Read this together with the project README before modifying any file under `loader/` or `postex-loader/`.
+File-by-file mapping of upstream sources and the changes applied in each direction.
+Read this before modifying any file under `loader/` or `postex-loader/`.
 
 **Verified upstreams (snapshot @ 2026-04-03):**
 
 - `rasta-mouse/Crystal-Kit` (MIT) — base implementation for Cobalt Strike
-- `nickswink/Crystal-Kit-Xenon` (MIT) — cross-C2 patch template for Mythic Xenon, applies 1:1 to Sliver
+- `nickswink/Crystal-Kit-Xenon` (MIT) — cross-C2 patch template for Mythic/Sliver (consulted as reference only)
+
+---
 
 ## 1. Inventory and action per file
 
@@ -32,14 +35,15 @@ Every file is a **verbatim copy** of the same path in `rasta-mouse/Crystal-Kit/l
 
 ### `postex-loader/` (post-ex loader — Use case B)
 
-Copied from `rasta-mouse/Crystal-Kit/postex-loader/` with **two patched files**. The patches are identical to `nickswink/Crystal-Kit-Xenon/postex-loader/` and replace Cobalt-Strike-specific glue with the Sliver-compatible variant.
+All files are verbatim copies **except the two patched files** listed below.
+This is the native CS variant — `$GMH`/`$GPA` smart pointer patching, no `dll_args` section.
 
 | File | Action |
 |---|---|
 | `Makefile` | copy 1:1 |
-| `loader.spec` | **patched** (§2.1) |
+| `loader.spec` | **CS version** (§2.1) |
 | `pico.spec` | copy 1:1 |
-| `src/loader.c` | **patched** (§2.2) |
+| `src/loader.c` | **CS version** (§2.2) |
 | `src/loader.h` | copy 1:1 |
 | `src/services.c`, `hooks.c`, `spoof.c` + `.h`, `draugr.asm` | copy 1:1 |
 | `src/cleanup.c` + `.h`, `cfg.c` + `.h`, `pico.c` | copy 1:1 |
@@ -50,150 +54,142 @@ Copied from `rasta-mouse/Crystal-Kit/postex-loader/` with **two patched files**.
 
 | File | Action | Note |
 |---|---|---|
-| `Makefile` (top-level) | not copied | upstream version only chains into `loader/` and `postex-loader/`; replaced by our `sliver-glue/Makefile` |
-| `README.md` | replaced | new README in repo root + per-project README under `crystal-kit-sliver/` |
-| `LICENSE` | replaced | new MIT LICENSE under Simone Licitra; upstream rasta-mouse and nickswink MIT notices preserved in `NOTICE.md` |
-| `crystalkit.cna` | **NOT copied** | Aggressor Script is Cobalt-Strike-only; replaced by `sliver-glue/extension.json` + scripts |
-| `crystalkit.yar` | not copied (optional) | YARA self-detection rule; can be regenerated with Crystal Palace `-g` flag if needed |
-| `libtcg.x64.zip` | kept in tree | binary dependency referenced as `../libtcg.x64.zip` by both spec files; located at `crystal-kit-sliver/libtcg.x64.zip` |
-| `.gitattributes`, `.gitignore` | replaced | repo-specific |
+| `crystalkit.cna` | **present** — `cobalt-glue/crystalkit.cna` | Aggressor Script with BEACON_RDLL_GENERATE + POSTEX_RDLL_GENERATE hooks |
+| `crystalkit.yar` | not copied (optional) | YARA self-detection rule; can be regenerated with Crystal Palace `-g` flag |
+| `libtcg.x64.zip` | kept in tree | binary dependency referenced as `../libtcg.x64.zip` by both spec files |
 
-## 2. Literal patches in `postex-loader/`
+---
 
-Both patches are byte-identical to `nickswink/Crystal-Kit-Xenon` and verified locally with `diff -u`.
+## 2. CS-native files in `postex-loader/`
 
 ### 2.1 `postex-loader/loader.spec`
 
-```diff
---- crystal-kit/postex-loader/loader.spec
-+++ crystal-kit-sliver/postex-loader/loader.spec
-@@ -6,13 +6,9 @@
-     load "bin/services.x64.o"
-         merge
+The spec uses CS's `"strings"` resolve mode, which patches the real `GetModuleHandleA` and
+`GetProcAddress` addresses (provided by CS as `$GMH` and `$GPA`) into the PICO at link time.
+This is the original upstream Crystal-Kit approach.
 
+```
+x64:
+    load "bin/loader.x64.o"
+        make pic +gofirst +optimize +disco
+
+    load "bin/services.x64.o"
+        merge
+
+    dfr "patch_resolve" "strings"
+    mergelib "../libtcg.x64.zip"
+
+    patch "get_module_handle" $GMH
+    patch "get_proc_address"  $GPA
+
+    load "bin/hooks.x64.o"
+        merge
+    ...
+    generate $MASK 128
+    push $DLL
+        xor $MASK
+        preplen
+        link "dll"
+    push $MASK
+        preplen
+        link "mask"
+
+    run "pico.spec"
+        link "pico"
+
+    export
+```
+
+**No `%ARGFILE`/`dll_args` section.** CS post-ex DLL arguments are passed via the
+`loader_arguments` pointer from the CS runtime (reason code `0x4` entrypoint call).
+
+### 2.2 `postex-loader/src/loader.c`
+
+The `go()` function ends with the original CS two-call pattern:
+
+```c
+    entry_point ( ( HINSTANCE ) dll_dst, DLL_PROCESS_ATTACH, NULL );
+    entry_point ( ( HINSTANCE ) ( char * ) go, 0x4, loader_arguments );
+```
+
+**Not present (Sliver-specific additions that are NOT in this CS version):**
+- `_DLLARGS_` section attribute and `dll_arguments` baked-args variable
+- `.pdata` registration via `NTDLL$RtlAddFunctionTable` (needed for Go's goroutine stack walking)
+- TLS callback walk before `DllMain` (needed for Go's CGO `_initterm`)
+- `StartW()` export lookup loop (Sliver's explicit C2-loop entrypoint; Beacon uses `DllMain` + `0x4`)
+
+---
+
+## 3. Sliver fork diffs (for reference — NOT applied here)
+
+This section documents the changes that were made in the Sliver fork
+(`crystal-kit-sliver`, branch history) and have been **reverted** in this CS repo.
+
+### Sliver `postex-loader/loader.spec` changes (reverted)
+
+```diff
 -    dfr "patch_resolve" "strings"
 +    dfr "patch_resolve" "ror13"
-     mergelib "../libtcg.x64.zip"
 
 -    # patch smart pointers in
 -    patch "get_module_handle" $GMH
 -    patch "get_proc_address"  $GPA
--
-     # merge hooks into the loader
-     load "bin/hooks.x64.o"
-         merge
-@@ -42,6 +38,11 @@
-         preplen
-         link "mask"
 
 +    # DLL Args from File
 +    load %ARGFILE
 +        preplen
 +        link "dll_args"
-+
-     # now get the tradecraft as a PICO
-     run "pico.spec"
-         link "pico"
 ```
 
-**Per-line rationale:**
+**Rationale (Sliver):** Sliver does not inject `$GMH`/`$GPA` at build time, so `strings` mode
+cannot be used. `ror13` resolves all APIs at runtime. `%ARGFILE` bakes post-ex DLL args
+into a `dll_args` section read by the loader via `GETRESOURCE`.
 
-| Line change | Why |
-|---|---|
-| `dfr "patch_resolve" "strings"` → `"ror13"` | Cobalt Strike injects pre-resolved smart pointers (`$GMH`, `$GPA`) at build time, so `strings` mode is fine there. Sliver does not, so we need runtime ror13 hash resolution. |
-| `patch "get_module_handle" $GMH` | Removed. `$GMH` is a CS smart pointer; Sliver has nothing equivalent. |
-| `patch "get_proc_address" $GPA` | Removed. Same reason as above for `$GPA`. |
-| `load %ARGFILE … link "dll_args"` | Added. The post-ex DLL's runtime arguments are baked into a `dll_args` section at link time, read by the loader via `GETRESOURCE` at execution. |
+**Why reverted:** CS provides real `$GMH`/`$GPA` values via `POSTEX_RDLL_GENERATE`; `strings`
+mode is the correct and simpler approach.
 
-### 2.2 `postex-loader/src/loader.c`
+### Sliver `postex-loader/src/loader.c` additions (reverted)
 
-```diff
---- crystal-kit/postex-loader/src/loader.c   (139 lines)
-+++ crystal-kit-sliver/postex-loader/src/loader.c (143 lines)
-@@ -10,6 +10,7 @@
- char _PICO_ [ 0 ] __attribute__ ( ( section ( "pico" ) ) );
- char _MASK_ [ 0 ] __attribute__ ( ( section ( "mask" ) ) );
- char _DLL_  [ 0 ] __attribute__ ( ( section ( "dll" ) ) );
-+char _DLLARGS_ [ 0 ] __attribute__ ( ( section ( "dll_args" ) ) );
+1. `char _DLLARGS_ [ 0 ] __attribute__ ( ( section ( "dll_args" ) ) );` — runtime arg section
+2. `dll_arguments = loader_arguments ? loader_arguments : baked_args;` — merged arg fallback
+3. `.pdata` registration via `NTDLL$RtlAddFunctionTable` — for Go's `RtlLookupFunctionEntry`
+4. TLS callback walk before `DllMain` — for Go's CRT `_initterm` (CGO static init)
+5. `StartW()` export walk — Sliver's explicit beacon goroutine entry point
+6. Commented-out reason-code `0x4` call — CS-specific, not needed for Sliver
 
- int __tag_setup_hooks  ( );
- int __tag_setup_memory ( );
+---
 
-@@ -132,9 +133,12 @@
-     /* now run the DLL */
-     DLLMAIN_FUNC entry_point = EntryPoint ( &dll_data, dll_dst );
+## 4. CS concept mapping
 
-+    /* Pointer to DLL arguments */
-+	char * dll_arguments = GETRESOURCE ( _DLLARGS_ );
-+
-     /* free the unmasked copy */
-     KERNEL32$VirtualFree ( dll_src, 0, MEM_RELEASE );
-
--    entry_point ( ( HINSTANCE ) dll_dst, DLL_PROCESS_ATTACH, NULL );
--    entry_point ( ( HINSTANCE ) ( char * ) go, 0x4, loader_arguments );
-+    entry_point ( ( HINSTANCE ) dll_dst, DLL_PROCESS_ATTACH, dll_arguments );
-+    // entry_point ( ( HINSTANCE ) ( char * ) go, 0x4, NULL );
- }
-```
-
-**Per-line rationale:**
-
-| Line | Why |
-|---|---|
-| `_DLLARGS_` section attribute | Declares an empty 0-length array tied to the `dll_args` section so the linker can emit a symbol the loader can address. |
-| `dll_arguments = GETRESOURCE(_DLLARGS_)` | Reads the section data at runtime. `GETRESOURCE` is a macro defined in `memory.h` (upstream). |
-| `DllMain(... , dll_arguments)` | Forwards the embedded arguments as `lpReserved` of `DllMain`. The wrapped DLL can ignore them or parse them. |
-| Second `entry_point(... , 0x4, loader_arguments)` commented out | Reason code `0x4` is a Beacon-specific second entrypoint used by Cobalt Strike post-ex DLLs (e.g. `RDLL_GENERATE` callback). Sliver does not need it. |
-
-**Whitespace note:** the `dll_arguments` line in the Xenon fork uses a TAB instead of 4 spaces, and the file has no trailing newline. Preserved verbatim for byte-identity with the upstream fork.
-
-## 3. CS-specific concepts → Sliver mapping
-
-| Cobalt Strike concept | Where it lives in CS | Sliver equivalent |
+| Cobalt Strike concept | Where it lives in CS | This repo |
 |---|---|---|
-| `BEACON_RDLL_GENERATE` Aggressor hook | Server-side script run during stager generation | Build-time wrapper script: `sliver-glue/generate-implant.sh` |
-| `POSTEX_RDLL_GENERATE` Aggressor hook | Server-side script run during post-ex DLL generation | Build-time wrapper script: `sliver-glue/generate.sh` |
-| `BEACON_RDLL_GENERATE_LOCAL` | Stageless variant | Same script with `--profile` mode (or `--dll`) |
-| `$GMH` smart pointer (kernel32!GetModuleHandleA) | Injected at build time | None — resolved at runtime via ror13 hash |
-| `$GPA` smart pointer (kernel32!GetProcAddress) | Injected at build time | None — same as above |
-| `$DLL` | Beacon DLL passed by CS server | Sliver implant DLL passed by `generate-implant.sh` |
+| `BEACON_RDLL_GENERATE` Aggressor hook | CS Script Manager, fires on every Beacon generate | `cobalt-glue/crystalkit.cna` |
+| `POSTEX_RDLL_GENERATE` Aggressor hook | CS Script Manager, fires on every post-ex DLL | `cobalt-glue/crystalkit.cna` |
+| `$GMH` smart pointer (kernel32!GetModuleHandleA) | Injected by CS at build time | Patched into PICO via `patch "get_module_handle" $GMH` in loader.spec |
+| `$GPA` smart pointer (kernel32!GetProcAddress) | Injected by CS at build time | Patched into PICO via `patch "get_proc_address" $GPA` in loader.spec |
+| `$DLL` | Beacon/post-ex DLL passed by CS server | Positional argument to Crystal Palace `link` CLI |
 | `$MASK` | XOR key generated by Crystal Palace | Identical — generated in `.spec` with `generate $MASK 128` |
-| `%ARGFILE` (introduced by Xenon) | Path to args file at build time | Identical — passed as positional `%ARGFILE=...` to `./link` |
-| `DllMain` reason `0x4` | CS Beacon post-ex second call | Inexistent on Sliver — commented out in `loader.c` |
+| `DllMain` reason `0x4` | CS Beacon post-ex second call (`RDLL_GENERATE` callback) | `entry_point((HINSTANCE)(char*)go, 0x4, loader_arguments)` in `loader.c` |
 
-## 4. Sliver Extension model
+---
 
-The post-ex pipeline (Use case B) produces a PICO `.bin`, but Sliver Extensions are loaded as DLLs into the implant runtime. The bridge is `crystal-kit-sliver/sliver-glue/wrapper/crystal-loader.c`:
+## 5. Glue layer
 
-- exports a single function `go(char *argsBuffer, uint32_t bufferSize, goCallback callback)` matching COFFLoader's `LoadAndRun` signature
-- parses `argsBuffer` via `BeaconDataParse` / `BeaconDataExtract` (BOF compatibility layer from TrustedSec COFFLoader, BSD-3-Clause)
-- allocates RWX memory, copies the PICO blob, jumps to offset 0 (the `+gofirst` flag in `loader.spec` guarantees the `go` symbol lands there)
+The CS glue is a single Aggressor Script (`cobalt-glue/crystalkit.cna`) that:
+- Hooks `BEACON_RDLL_GENERATE` → calls `loader/loader.spec` via the Crystal Palace `link` CLI
+- Hooks `POSTEX_RDLL_GENERATE` → calls `postex-loader/loader.spec` with `$GMH`/`$GPA` forwarded
 
-The manifest `crystal-kit-sliver/sliver-glue/extension.json` declares:
+No DLL Extension, no Sliver Extension tarball, no custom stager required. CS handles
+staging and delivery natively.
 
-```json
-{
-  "name": "crystal-loader",
-  "command_name": "crystal",
-  "entrypoint": "go",
-  "files": [{"os":"windows","arch":"amd64","path":"crystal-loader.x64.dll"}],
-  "arguments": [{"name":"payload","type":"file","optional":false}]
-}
-```
+Shell scripts (`generate.sh`, `generate-implant.sh`, `postex.sh`) are retained as
+testing utilities for verifying the build pipeline outside of a live CS session.
 
-Schema validated against the live `sliverarmory/CredManBOF` and `sliverarmory/COFFLoader` manifests at the time of writing.
-
-## 5. Files that fix at packaging time
-
-| Sliver-glue file | Produced by | Consumed by |
-|---|---|---|
-| `crystal-loader.x64.dll` | `sliver-glue/wrapper/Makefile` | Sliver implant runtime |
-| `crystal-loader-0.1.0.tar.gz` | `sliver-glue/pack-extension.sh` | Sliver client `extensions install` |
-| `<name>.crystal.bin` (PICO) | `sliver-glue/generate-implant.sh` or `generate.sh` | Crystal Palace stager (`run.x64.exe`) or `crystal` Sliver command |
-| `drop.zip` | `sliver-glue/bundle-implant.sh` | Operator manual delivery to target |
+---
 
 ## 6. Attribution checklist (required by upstream licenses)
 
-- `NOTICE.md` reproduces copyright notices for rasta-mouse (Crystal-Kit), nickswink (Crystal-Kit-Xenon), TrustedSec (COFFLoader BOF compat), Raphael Mudge / AFF-WG (Crystal Palace), plus bundled iced (MIT) and JSON-java (CC0).
+- `NOTICE.md` reproduces copyright notices for rasta-mouse (Crystal-Kit), TrustedSec
+  (COFFLoader BOF compat — retained in NOTICE for historical reference),
+  Raphael Mudge / AFF-WG (Crystal Palace), plus bundled iced (MIT) and JSON-java (CC0).
 - Source files copied verbatim retain their original copyright headers where present.
-- `crystal-loader.c` carries a fresh MIT header (Simone Licitra) since it is newly written.
